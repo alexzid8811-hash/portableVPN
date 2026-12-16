@@ -2,6 +2,8 @@ package main
 
 import (
  "encoding/json"
+ "context"
+ "strings"
  "errors"
  "fmt"
  "net"
@@ -155,6 +157,27 @@ func stop() error {
  setText(status,"Отключено")
  return nil
 }
+// Classify startup errors without writing raw Xray output or credentials to disk.
+func startupError(output []byte, config obj, fallback string) error {
+ t := strings.ToLower(string(output))
+ stream := config["outbounds"].([]obj)[0]["streamSettings"].(obj)
+ if stream["security"] == "none" {
+  return errors.New("Xray отклонил запуск подключения без TLS/REALITY либо возникла другая ошибка конфигурации. Для публичного сервера используйте защищённую ссылку из 3X-UI (TLS или REALITY); security=none с encryption=none не поддерживается современным Xray для публичных адресов.")
+ }
+ switch {
+ case strings.Contains(t,"bind") || strings.Contains(t,"address already in use"):
+  return errors.New("Xray: ошибка открытия локального порта. Повторите подключение.")
+ case strings.Contains(t,"xhttp") || strings.Contains(t,"splithttp"):
+  return errors.New("Xray: ошибка параметров XHTTP. Проверьте mode, path, host и extra в настройках 3X-UI.")
+ case strings.Contains(t,"reality"):
+  return errors.New("Xray: ошибка параметров REALITY. Получите новую ссылку из панели.")
+ case strings.Contains(t,"tls") || strings.Contains(t,"certificate"):
+  return errors.New("Xray: ошибка конфигурации TLS. Проверьте настройки сертификата и SNI.")
+ default:
+  return errors.New(fallback+" (детали скрыты для защиты ключей)")
+ }
+}
+
 func start() error {
  if core != nil { return errors.New("сначала отключите соединение") }
  if e := restore(); e != nil { return e }
@@ -175,15 +198,35 @@ func start() error {
  if e = saveJSON(filepath.Join(data,"settings.json"),struct { Link, Exceptions string; RU bool }{link,exceptions,ru}); e != nil { return e }
  conf := filepath.Join(data,"runtime.json")
  if e = saveJSON(conf,config); e != nil { return e }
+ // Validate using the actual bundled core before touching Windows proxy settings.
+ ctx,cancel := context.WithTimeout(context.Background(),15*time.Second)
+ check := exec.CommandContext(ctx,path,"run","-test","-c",conf)
+ check.Dir = filepath.Dir(path)
+ check.SysProcAttr = &syscall.SysProcAttr{HideWindow:true, CreationFlags:0x08000000}
+ output,checkErr := check.CombinedOutput()
+ timedOut := ctx.Err() != nil
+ cancel()
+ if checkErr != nil {
+  _ = os.Remove(conf)
+  if timedOut { return errors.New("Проверка конфигурации Xray превысила 15 секунд") }
+  return startupError(output,config,"Xray отклонил конфигурацию")
+ }
  c := exec.Command(path,"run","-c",conf)
  c.Dir = filepath.Dir(path)
  c.SysProcAttr = &syscall.SysProcAttr{HideWindow:true, CreationFlags:0x08000000}
- if e = c.Start(); e != nil { return e }
+ if e = c.Start(); e != nil { _ = os.Remove(conf); return e }
  core = c
  done = make(chan error,1)
  go func(){ done <- c.Wait() }()
  ready := false
- for i:=0; i<30; i++ {
+ for i:=0; i<50; i++ {
+  select {
+  case <-done:
+   core = nil
+   _ = os.Remove(conf)
+   return errors.New("Xray завершился после успешной проверки конфигурации, до открытия локального порта. Проверьте ограничения запуска приложений в Windows.")
+  default:
+  }
   conn,e := net.DialTimeout("tcp",fmt.Sprintf("127.0.0.1:%d",h),100*time.Millisecond)
   if e == nil { conn.Close(); ready = true; break }
   time.Sleep(100*time.Millisecond)
@@ -253,7 +296,7 @@ func main() {
  cls := syscall.StringToUTF16Ptr("MyVPNPortableWindow")
  wc := wndclass{WndProc:syscall.NewCallback(wnd),Instance:instance,Cursor:call(user32,"LoadCursorW",0,32512),Background:6,ClassName:cls}
  if call(user32,"RegisterClassW",uintptr(unsafe.Pointer(&wc)))==0 { return }
- window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.2 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
+ window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.2.1 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
  if window==0 { return }
  control("STATIC","Ссылка VLESS (TCP/RAW или XHTTP):",0,16,15,670,22,0)
  linkEdit = control("EDIT","",0x00800080,16,40,670,25,0)
