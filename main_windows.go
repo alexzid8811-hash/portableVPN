@@ -7,6 +7,9 @@ import (
  "errors"
  "fmt"
  "net"
+ "net/http"
+ "net/url"
+ "sync"
  "os"
  "os/exec"
  "path/filepath"
@@ -178,6 +181,46 @@ func startupError(output []byte, config obj, fallback string) error {
  }
 }
 
+// Only a bounded in-memory tail is kept; never expose raw Xray logs or save them.
+type diagnosticTail struct { mu sync.Mutex; b []byte }
+func (d *diagnosticTail) Write(p []byte) (int,error) {
+ d.mu.Lock(); defer d.mu.Unlock()
+ const limit = 32768
+ n := len(p)
+ if n >= limit { d.b = append(d.b[:0],p[n-limit:]...) } else {
+  d.b = append(d.b,p...)
+  if len(d.b)>limit { d.b = append([]byte(nil),d.b[len(d.b)-limit:]...) }
+ }
+ return n,nil
+}
+func (d *diagnosticTail) category() string {
+ d.mu.Lock(); defer d.mu.Unlock()
+ t := strings.ToLower(string(d.b))
+ switch {
+ case strings.Contains(t,"no such host") || strings.Contains(t,"dns lookup"): return "ошибка DNS"
+ case strings.Contains(t,"connection refused"): return "сервер или промежуточный узел отказал в соединении"
+ case strings.Contains(t,"status code") || strings.Contains(t,"unexpected status"): return "неожиданный HTTP-ответ; проверьте XHTTP и обратный прокси"
+ case strings.Contains(t,"protocol_error") || strings.Contains(t,"protocol error"): return "ошибка протокола HTTP/XHTTP"
+ case strings.Contains(t,"certificate") || strings.Contains(t,"tls handshake"): return "ошибка TLS"
+ case strings.Contains(t,"timeout") || strings.Contains(t,"deadline exceeded"): return "истекло время ожидания"
+ case strings.Contains(t,"failed to read response") || strings.Contains(t,"eof") || strings.Contains(t,"connection reset"): return "удалённое соединение закрыто; проверьте XHTTP и сервер"
+ default: return "точная причина не определена"
+ }
+}
+
+// A dedicated loopback inbound is routed to VPN even when domain exceptions are enabled.
+func verifyTunnel(port int) error {
+ proxy := &url.URL{Scheme:"http", Host:fmt.Sprintf("127.0.0.1:%d",port)}
+ tr := &http.Transport{Proxy:http.ProxyURL(proxy), DisableKeepAlives:true, TLSHandshakeTimeout:8*time.Second}
+ defer tr.CloseIdleConnections()
+ client := &http.Client{Transport:tr,Timeout:12*time.Second,CheckRedirect:func(*http.Request,[]*http.Request) error { return http.ErrUseLastResponse }}
+ resp,e := client.Get("https://example.com/")
+ if e != nil { return errors.New("HTTPS-запрос через VPN не прошёл") }
+ defer resp.Body.Close()
+ if resp.StatusCode != 200 { return fmt.Errorf("Проверочный сайт вернул HTTP %d",resp.StatusCode) }
+ return nil
+}
+
 func start() error {
  if core != nil { return errors.New("сначала отключите соединение") }
  if e := restore(); e != nil { return e }
@@ -187,13 +230,19 @@ func start() error {
  if e != nil { return e }
  s,e := freePort()
  if e != nil { return e }
- if s == h { return errors.New("повторите подключение: совпали порты") }
+ probe,e := freePort()
+ if e != nil { return e }
+ if s == h || probe == h || probe == s { return errors.New("повторите подключение: совпали порты") }
  link := readText(linkEdit)
  exceptions := readText(exceptEdit)
  ru := call(user32,"SendMessageW",ruCheck,0x00F0,0,0)==1
  config,e := buildConfig(link,h,s,ru,exceptions)
  if e != nil { return e }
  stream := config["outbounds"].([]obj)[0]["streamSettings"].(obj)
+ config["inbounds"] = append(config["inbounds"].([]obj),obj{"tag":"health","listen":"127.0.0.1","port":probe,"protocol":"http","settings":obj{}})
+ routing := config["routing"].(obj)
+ routing["rules"] = append([]obj{{"type":"field","inboundTag":[]string{"health"},"outboundTag":"vpn"}},routing["rules"].([]obj)...)
+ config["log"] = obj{"loglevel":"info","access":"none"}
  version := bundledVersion
  if stream["security"] == "none" {
   if stream["network"] != "xhttp" { return errors.New("Режим совместимости без шифрования доступен только для XHTTP") }
@@ -221,6 +270,9 @@ func start() error {
  c := exec.Command(path,"run","-c",conf)
  c.Dir = filepath.Dir(path)
  c.SysProcAttr = &syscall.SysProcAttr{HideWindow:true, CreationFlags:0x08000000}
+ diag := &diagnosticTail{}
+ c.Stdout = diag
+ c.Stderr = diag
  if e = c.Start(); e != nil { _ = os.Remove(conf); return e }
  core = c
  done = make(chan error,1)
@@ -239,8 +291,15 @@ func start() error {
   time.Sleep(100*time.Millisecond)
  }
  if !ready { _ = stop(); return errors.New("Xray не запустился или локальный порт недоступен") }
+ setText(status,"Проверка HTTPS через VPN (example.com)...")
+ call(user32,"UpdateWindow",window)
+ if e = verifyTunnel(probe); e != nil {
+  category := diag.category()
+  _ = stop()
+  return fmt.Errorf("%s. Xray: %s. Системный прокси не включён.",e.Error(),category)
+ }
  if e = enableProxy(h); e != nil { _ = stop(); return e }
- setText(status,fmt.Sprintf("Xray %s | HTTP %d / SOCKS5 %d (сервер не проверен)",version,h,s))
+ setText(status,fmt.Sprintf("Xray %s | HTTP %d / SOCKS5 %d | HTTPS проверен",version,h,s))
  return nil
 }
 func control(class,txt string,style uintptr,x,y,w,h,id uintptr) uintptr {
@@ -303,7 +362,7 @@ func main() {
  cls := syscall.StringToUTF16Ptr("MyVPNPortableWindow")
  wc := wndclass{WndProc:syscall.NewCallback(wnd),Instance:instance,Cursor:call(user32,"LoadCursorW",0,32512),Background:6,ClassName:cls}
  if call(user32,"RegisterClassW",uintptr(unsafe.Pointer(&wc)))==0 { return }
- window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.2.2 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
+ window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.2.3 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
  if window==0 { return }
  control("STATIC","Ссылка VLESS (TCP/RAW или XHTTP):",0,16,15,670,22,0)
  linkEdit = control("EDIT","",0x00800080,16,40,670,25,0)
