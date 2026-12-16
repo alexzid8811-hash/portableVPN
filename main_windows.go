@@ -158,8 +158,8 @@ func stop() error {
 func start() error {
  if core != nil { return errors.New("сначала отключите соединение") }
  if e := restore(); e != nil { return e }
- path := filepath.Join(dir,"core","xray.exe")
- if _,e := os.Stat(path); e != nil { return errors.New("поместите официальный xray.exe в папку core рядом с MyVPN.exe") }
+ path,e := ensureCore()
+ if e != nil { return e }
  h,e := freePort()
  if e != nil { return e }
  s,e := freePort()
@@ -170,6 +170,8 @@ func start() error {
  ru := call(user32,"SendMessageW",ruCheck,0x00F0,0,0)==1
  config,e := buildConfig(link,h,s,ru,exceptions)
  if e != nil { return e }
+ stream := config["outbounds"].([]obj)[0]["streamSettings"].(obj)
+ if stream["security"] == "none" && call(user32,"MessageBoxW",window,p("В ссылке отключено транспортное шифрование (security=none). Возможна передача данных без защиты. Продолжить?"),p("Предупреждение"),0x134) != 6 { return nil }
  if e = saveJSON(filepath.Join(data,"settings.json"),struct { Link, Exceptions string; RU bool }{link,exceptions,ru}); e != nil { return e }
  conf := filepath.Join(data,"runtime.json")
  if e = saveJSON(conf,config); e != nil { return e }
@@ -220,7 +222,7 @@ func wnd(h,m,w,l uintptr) uintptr {
   case 102:
    if e:=stop(); e!=nil { msg("Ошибка восстановления: "+e.Error()) }
   case 103:
-   msg("Добавьте ссылку VLESS REALITY TCP/RAW. Исключения: домены и IP/CIDR через запятую. Режим .ru/.рф исключает только доменные зоны, не все российские IP. Программы, игнорирующие системный прокси, работают напрямую. При сбое запустите программу повторно для восстановления. Не переносите data на чужой компьютер: там ключ доступа.")
+   msg("Добавьте ссылку VLESS TCP/RAW или XHTTP. Ядро Xray встроено. Для защищённого соединения выбирайте REALITY или TLS. Исключения: домены и IP/CIDR через запятую. Режим .ru/.рф исключает только доменные зоны, не все российские IP. Программы, игнорирующие системный прокси, работают напрямую. При сбое запустите программу повторно для восстановления. Не переносите data на чужой компьютер: там ключ доступа.")
   }
   return 0
  case 0x0010:
@@ -246,13 +248,14 @@ func main() {
  if e = os.MkdirAll(data,0700); e!=nil { msg(e.Error()); return }
  if e = os.MkdirAll(filepath.Join(dir,"core"),0700); e!=nil { msg(e.Error()); return }
  if e = restore(); e!=nil { msg("Ошибка восстановления прокси: "+e.Error()); return }
+ if _,e = ensureCore(); e!=nil { msg("Ошибка встроенного Xray: "+e.Error()); return }
  instance := call(kernel,"GetModuleHandleW",0)
  cls := syscall.StringToUTF16Ptr("MyVPNPortableWindow")
  wc := wndclass{WndProc:syscall.NewCallback(wnd),Instance:instance,Cursor:call(user32,"LoadCursorW",0,32512),Background:6,ClassName:cls}
  if call(user32,"RegisterClassW",uintptr(unsafe.Pointer(&wc)))==0 { return }
- window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.1 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
+ window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.2 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
  if window==0 { return }
- control("STATIC","Ссылка VLESS + REALITY (TCP/RAW):",0,16,15,670,22,0)
+ control("STATIC","Ссылка VLESS (TCP/RAW или XHTTP):",0,16,15,670,22,0)
  linkEdit = control("EDIT","",0x00800080,16,40,670,25,0)
  control("STATIC","Исключения: домены, IP/CIDR через запятую",0,16,78,670,22,0)
  exceptEdit = control("EDIT","",0x00800080,16,103,670,25,0)
