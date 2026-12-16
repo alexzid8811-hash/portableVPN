@@ -29,14 +29,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/XTLS/Xray-core/releases/tags/v26.4.25' -Headers @{'User-Agent'='portableVPN-build'; 'Accept'='application/vnd.github+json'}
           $asset = @($release.assets | Where-Object { $_.name -eq 'Xray-windows-64.zip' })
-          if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[0-9a-fA-F]{64}
-      - run: go build -trimpath -ldflags="-s -w -H windowsgui" -o MyVPN.exe .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MyVPN-0.2.2-windows-x64-standalone
-          path: MyVPN.exe
-          if-no-files-found: error
-) { throw 'Official legacy archive digest missing' }
+          if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[0-9a-fA-F]{64}$') { throw 'Official legacy archive digest missing' }
           $expected = $asset[0].digest.Substring(7).ToLowerInvariant()
           Invoke-WebRequest -Uri 'https://github.com/XTLS/Xray-core/releases/download/v26.4.25/Xray-windows-64.zip' -OutFile 'payload/legacy.zip'
           $actual = (Get-FileHash 'payload/legacy.zip' -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -46,6 +39,6 @@ jobs:
       - run: go build -trimpath -ldflags="-s -w -H windowsgui" -o MyVPN.exe .
       - uses: actions/upload-artifact@v4
         with:
-          name: MyVPN-0.2.1-windows-x64-standalone
+          name: MyVPN-0.2.2-windows-x64-standalone
           path: MyVPN.exe
           if-no-files-found: error
