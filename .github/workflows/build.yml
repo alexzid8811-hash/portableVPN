@@ -1,19 +1,32 @@
-name: Windows prototype
+name: Windows standalone prototype
 on: [push, workflow_dispatch]
 permissions:
   contents: read
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      GOARCH: amd64
+      CGO_ENABLED: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
           cache: false
-      - run: go test ./...
+      - name: Fetch pinned Xray payload and verify SHA256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force payload | Out-Null
+          Invoke-WebRequest -Uri 'https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-windows-64.zip' -OutFile 'payload/xray.zip'
+          $expected = '2e04a9995a6f2ad1b28c0bb25c708ecb2695e43a1c9c7889c4b6ac2b48cf7a6a'
+          $actual = (Get-FileHash 'payload/xray.zip' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Xray archive SHA256 mismatch" }
+      - run: go test -v ./...
       - run: go build -trimpath -ldflags="-s -w -H windowsgui" -o MyVPN.exe .
       - uses: actions/upload-artifact@v4
         with:
-          name: MyVPN-windows-x64-prototype
+          name: MyVPN-0.2-windows-x64-standalone
           path: MyVPN.exe
+          if-no-files-found: error
