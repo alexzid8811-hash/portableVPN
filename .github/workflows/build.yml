@@ -23,6 +23,25 @@ jobs:
           $expected = '2e04a9995a6f2ad1b28c0bb25c708ecb2695e43a1c9c7889c4b6ac2b48cf7a6a'
           $actual = (Get-FileHash 'payload/xray.zip' -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne $expected) { throw "Xray archive SHA256 mismatch" }
+      - name: Fetch official compatibility payload and verify published digest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/XTLS/Xray-core/releases/tags/v26.4.25' -Headers @{'User-Agent'='portableVPN-build'; 'Accept'='application/vnd.github+json'}
+          $asset = @($release.assets | Where-Object { $_.name -eq 'Xray-windows-64.zip' })
+          if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[0-9a-fA-F]{64}
+      - run: go build -trimpath -ldflags="-s -w -H windowsgui" -o MyVPN.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyVPN-0.2.2-windows-x64-standalone
+          path: MyVPN.exe
+          if-no-files-found: error
+) { throw 'Official legacy archive digest missing' }
+          $expected = $asset[0].digest.Substring(7).ToLowerInvariant()
+          Invoke-WebRequest -Uri 'https://github.com/XTLS/Xray-core/releases/download/v26.4.25/Xray-windows-64.zip' -OutFile 'payload/legacy.zip'
+          $actual = (Get-FileHash 'payload/legacy.zip' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw 'Legacy Xray archive SHA256 mismatch' }
+          Set-Content -Path 'payload/legacy.sha256' -Value $expected -Encoding ascii -NoNewline
       - run: go test -v ./...
       - run: go build -trimpath -ldflags="-s -w -H windowsgui" -o MyVPN.exe .
       - uses: actions/upload-artifact@v4
