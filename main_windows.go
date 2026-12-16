@@ -161,8 +161,8 @@ func stop() error {
 func startupError(output []byte, config obj, fallback string) error {
  t := strings.ToLower(string(output))
  stream := config["outbounds"].([]obj)[0]["streamSettings"].(obj)
- if stream["security"] == "none" {
-  return errors.New("Xray отклонил запуск подключения без TLS/REALITY либо возникла другая ошибка конфигурации. Для публичного сервера используйте защищённую ссылку из 3X-UI (TLS или REALITY); security=none с encryption=none не поддерживается современным Xray для публичных адресов.")
+ if stream["security"] == "none" && (strings.Contains(t,"unencrypted") || strings.Contains(t,"without tls") || strings.Contains(t,"encryption is prohibited")) {
+  return errors.New("Выбранное ядро отклонило незашифрованное подключение. Используйте TLS или REALITY.")
  }
  switch {
  case strings.Contains(t,"bind") || strings.Contains(t,"address already in use"):
@@ -194,7 +194,14 @@ func start() error {
  config,e := buildConfig(link,h,s,ru,exceptions)
  if e != nil { return e }
  stream := config["outbounds"].([]obj)[0]["streamSettings"].(obj)
- if stream["security"] == "none" && call(user32,"MessageBoxW",window,p("В ссылке отключено транспортное шифрование (security=none). Возможна передача данных без защиты. Продолжить?"),p("Предупреждение"),0x134) != 6 { return nil }
+ version := bundledVersion
+ if stream["security"] == "none" {
+  if stream["network"] != "xhttp" { return errors.New("Режим совместимости без шифрования доступен только для XHTTP") }
+  if call(user32,"MessageBoxW",window,p("Подключение без шифрования. Будет использовано старое ядро Xray "+legacyVersion+". Данные могут быть прочитаны или изменены в сети; ядро не содержит новых исправлений безопасности. Продолжить?"),p("Режим совместимости"),0x134) != 6 { return nil }
+  path,e = ensureLegacyCore()
+  if e != nil { return e }
+  version = legacyVersion
+ }
  if e = saveJSON(filepath.Join(data,"settings.json"),struct { Link, Exceptions string; RU bool }{link,exceptions,ru}); e != nil { return e }
  conf := filepath.Join(data,"runtime.json")
  if e = saveJSON(conf,config); e != nil { return e }
@@ -233,7 +240,7 @@ func start() error {
  }
  if !ready { _ = stop(); return errors.New("Xray не запустился или локальный порт недоступен") }
  if e = enableProxy(h); e != nil { _ = stop(); return e }
- setText(status,fmt.Sprintf("Прокси включён: HTTP %d / SOCKS5 %d (VPN-сервер не проверен)",h,s))
+ setText(status,fmt.Sprintf("Xray %s | HTTP %d / SOCKS5 %d (сервер не проверен)",version,h,s))
  return nil
 }
 func control(class,txt string,style uintptr,x,y,w,h,id uintptr) uintptr {
@@ -296,7 +303,7 @@ func main() {
  cls := syscall.StringToUTF16Ptr("MyVPNPortableWindow")
  wc := wndclass{WndProc:syscall.NewCallback(wnd),Instance:instance,Cursor:call(user32,"LoadCursorW",0,32512),Background:6,ClassName:cls}
  if call(user32,"RegisterClassW",uintptr(unsafe.Pointer(&wc)))==0 { return }
- window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.2.1 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
+ window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.2.2 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
  if window==0 { return }
  control("STATIC","Ссылка VLESS (TCP/RAW или XHTTP):",0,16,15,670,22,0)
  linkEdit = control("EDIT","",0x00800080,16,40,670,25,0)
