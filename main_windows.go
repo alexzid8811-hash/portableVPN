@@ -9,6 +9,7 @@ import (
  "net"
  "net/http"
  "net/url"
+ "regexp"
  "sync"
  "os"
  "os/exec"
@@ -193,13 +194,26 @@ func (d *diagnosticTail) Write(p []byte) (int,error) {
  }
  return n,nil
 }
+var xhttpStatusPattern = regexp.MustCompile(`(?i)(?:unexpected status(?: code)?|bad status code|status code)[[:space:]:=]+([1-5][0-9]{2})(?:[^0-9]|$)`)
 func (d *diagnosticTail) category() string {
  d.mu.Lock(); defer d.mu.Unlock()
  t := strings.ToLower(string(d.b))
  switch {
  case strings.Contains(t,"no such host") || strings.Contains(t,"dns lookup"): return "ошибка DNS"
  case strings.Contains(t,"connection refused"): return "сервер или промежуточный узел отказал в соединении"
- case strings.Contains(t,"status code") || strings.Contains(t,"unexpected status"): return "неожиданный HTTP-ответ; проверьте XHTTP и обратный прокси"
+ case strings.Contains(t,"status code") || strings.Contains(t,"unexpected status"):
+  matches := xhttpStatusPattern.FindAllStringSubmatch(t,-1)
+  if len(matches)>0 {
+   code := matches[len(matches)-1][1]
+   switch code {
+   case "400": return "HTTP 400: запрос отклонён; возможны несовместимые параметры XHTTP или HTTP вместо HTTPS на сервере"
+   case "403": return "HTTP 403: сервер запретил запрос"
+   case "404": return "HTTP 404: проверьте XHTTP path, Host и маршрутизацию на сервере"
+   case "502","503","504": return "HTTP "+code+": возможна недоступность серверного Xray или ошибка обратного прокси"
+   default: return "HTTP "+code+": неожиданный ответ XHTTP"
+   }
+  }
+  return "неожиданный HTTP-ответ; числовой код отсутствует в журнале Xray"
  case strings.Contains(t,"protocol_error") || strings.Contains(t,"protocol error"): return "ошибка протокола HTTP/XHTTP"
  case strings.Contains(t,"certificate") || strings.Contains(t,"tls handshake"): return "ошибка TLS"
  case strings.Contains(t,"timeout") || strings.Contains(t,"deadline exceeded"): return "истекло время ожидания"
@@ -362,7 +376,7 @@ func main() {
  cls := syscall.StringToUTF16Ptr("MyVPNPortableWindow")
  wc := wndclass{WndProc:syscall.NewCallback(wnd),Instance:instance,Cursor:call(user32,"LoadCursorW",0,32512),Background:6,ClassName:cls}
  if call(user32,"RegisterClassW",uintptr(unsafe.Pointer(&wc)))==0 { return }
- window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.2.3 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
+ window = call(user32,"CreateWindowExW",0,uintptr(unsafe.Pointer(cls)),p("MyVPN Portable 0.2.4 — тестовая версия"),0x00CA0000,100,100,720,360,0,0,instance,0)
  if window==0 { return }
  control("STATIC","Ссылка VLESS (TCP/RAW или XHTTP):",0,16,15,670,22,0)
  linkEdit = control("EDIT","",0x00800080,16,40,670,25,0)
