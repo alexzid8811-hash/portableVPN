@@ -27,6 +27,6 @@ jobs:
       - run: go build -trimpath -ldflags="-s -w -H windowsgui" -o MyVPN.exe .
       - uses: actions/upload-artifact@v4
         with:
-          name: MyVPN-0.2-windows-x64-standalone
+          name: MyVPN-0.2.1-windows-x64-standalone
           path: MyVPN.exe
           if-no-files-found: error
